@@ -1,4 +1,4 @@
-﻿import { NestFactory } from '@nestjs/core';
+import { NestFactory } from '@nestjs/core';
 import helmet from 'helmet';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
@@ -10,6 +10,7 @@ import { join } from 'path';
 import * as express from 'express';
 import * as fs from 'fs';
 import { verify } from 'jsonwebtoken';
+import { getAllowedOrigins } from './cors.config';
 
 interface UserData {
   serviceNum: string;
@@ -92,15 +93,7 @@ export async function bootstrap() {
 
   app.use('/uploads', express.static(join(process.cwd(), 'uploads')));
 
-  const allowedOrigins = [
-    'https://sdesk-frontend.vercel.app',
-    'http://localhost:3000',
-    'http://localhost:5173',
-    'https://localhost:3000',
-    'https://localhost:5173',
-    'https://dpdlab1.slt.lk',
-    'https://dpdlab1.slt.lk:8448',
-  ];
+  const allowedOrigins = getAllowedOrigins();
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     next();
@@ -114,7 +107,8 @@ export async function bootstrap() {
       if (!origin || allowedOrigins.includes(origin)) {
         callback(null, true);
       } else {
-        callback(new Error('Not allowed by CORS'));
+        // Deny without throwing so NestJS does not turn rejected CORS requests into HTTP 500
+        callback(null, false);
       }
     },
     credentials: true,
@@ -129,7 +123,6 @@ export async function bootstrap() {
       'Cache-Control',
       'Pragma',
     ],
-    exposedHeaders: ['Set-Cookie'],
     preflightContinue: false,
     optionsSuccessStatus: 204,
   });
