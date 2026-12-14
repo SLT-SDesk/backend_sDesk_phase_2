@@ -54,6 +54,9 @@ export class TeamAdminController {
 
       return created;
     } catch (error) {
+      if (error instanceof HttpException) {
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
       throw new HttpException(
         `Failed to create team admin: ${message}`,
