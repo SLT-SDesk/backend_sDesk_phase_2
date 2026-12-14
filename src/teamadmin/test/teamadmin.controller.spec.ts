@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { ConflictException, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { TeamAdminController } from '../teamadmin.controller';
 import { TeamAdminService } from '../teamadmin.service';
 import { TeamAdmin } from '../entities/teamadmin.entity';
@@ -43,8 +43,8 @@ describe('TeamAdminController', () => {
   const mockTeamAdminService = {
     createTeamAdmin: jest.fn(),
     findAllTeamAdmins: jest.fn(),
-    updateTeamAdminByTeamId: jest.fn(),
-    removeTeamAdminByTeamId: jest.fn(),
+    updateTeamAdmin: jest.fn(),
+    removeTeamAdmin: jest.fn(),
   };
 
   beforeAll(() => {
@@ -104,6 +104,15 @@ describe('TeamAdminController', () => {
     });
 
     //3
+    it('should preserve ConflictException when service rejects duplicate role', async () => {
+      const conflictError = new ConflictException('Already a Technician');
+      mockTeamAdminService.createTeamAdmin.mockRejectedValue(conflictError);
+
+      await expect(
+        controller.createTeamAdmin('team-123', mockTeamAdminDto),
+      ).rejects.toThrow(ConflictException);
+    });
+
     it('should throw HttpException when service fails', async () => {
       const error = new Error('Database error');
       mockTeamAdminService.createTeamAdmin.mockRejectedValue(error);
@@ -160,53 +169,51 @@ describe('TeamAdminController', () => {
     });
   });
 
-  describe('updateTeamAdminByTeamId (Controller Method)', () => {
-    const teamId = 'team-123';
-//7
+  describe('updateTeamAdmin (Controller Method)', () => {
+    const adminId = 'test-uuid-123';
+    //7
     it('should update team admin successfully', async () => {
       const updatedAdmin = { ...mockTeamAdmin, userName: 'Updated Name' };
-      mockTeamAdminService.updateTeamAdminByTeamId.mockResolvedValue(
-        updatedAdmin,
-      );
+      mockTeamAdminService.updateTeamAdmin.mockResolvedValue(updatedAdmin);
 
-      const result = await controller.updateTeamAdminByTeamId(
-        teamId,
+      const result = await controller.updateTeamAdmin(
+        adminId,
         mockTeamAdminDto,
       );
 
-      expect(mockTeamAdminService.updateTeamAdminByTeamId).toHaveBeenCalledWith(
-        teamId,
+      expect(mockTeamAdminService.updateTeamAdmin).toHaveBeenCalledWith(
+        adminId,
         mockTeamAdminDto,
       );
       expect(result).toEqual(updatedAdmin);
     });
-//8
+    //8
     it('should throw NOT_FOUND when service throws NotFoundException', async () => {
       const notFound = new HttpException('Not found', HttpStatus.NOT_FOUND);
-      mockTeamAdminService.updateTeamAdminByTeamId.mockRejectedValue(notFound);
+      mockTeamAdminService.updateTeamAdmin.mockRejectedValue(notFound);
 
       await expect(
-        controller.updateTeamAdminByTeamId(teamId, mockTeamAdminDto),
+        controller.updateTeamAdmin(adminId, mockTeamAdminDto),
       ).rejects.toThrow(HttpException);
 
       try {
-        await controller.updateTeamAdminByTeamId(teamId, mockTeamAdminDto);
+        await controller.updateTeamAdmin(adminId, mockTeamAdminDto);
       } catch (e) {
         const err = e as any;
         expect(err.getStatus()).toBe(HttpStatus.NOT_FOUND);
       }
     });
-//9
+    //9
     it('should throw INTERNAL_SERVER_ERROR for non-HttpException errors', async () => {
       const error = new Error('Database error');
-      mockTeamAdminService.updateTeamAdminByTeamId.mockRejectedValue(error);
+      mockTeamAdminService.updateTeamAdmin.mockRejectedValue(error);
 
       await expect(
-        controller.updateTeamAdminByTeamId(teamId, mockTeamAdminDto),
+        controller.updateTeamAdmin(adminId, mockTeamAdminDto),
       ).rejects.toThrow(HttpException);
 
       try {
-        await controller.updateTeamAdminByTeamId(teamId, mockTeamAdminDto);
+        await controller.updateTeamAdmin(adminId, mockTeamAdminDto);
       } catch (e) {
         const err = e as any;
         expect(err.getStatus()).toBe(HttpStatus.INTERNAL_SERVER_ERROR);
@@ -215,48 +222,46 @@ describe('TeamAdminController', () => {
     });
   });
 
-  describe('deleteTeamAdminByTeamId (Controller Method)', () => {
-    const teamId = 'team-123';
-//10
+  describe('deleteTeamAdmin (Controller Method)', () => {
+    const adminId = 'test-uuid-123';
+    //10
     it('should delete team admin successfully', async () => {
-      mockTeamAdminService.removeTeamAdminByTeamId.mockResolvedValue(undefined);
+      mockTeamAdminService.removeTeamAdmin.mockResolvedValue(undefined);
 
-      const result = await controller.deleteTeamAdminByTeamId(teamId);
+      const result = await controller.deleteTeamAdmin(adminId);
 
-      expect(mockTeamAdminService.removeTeamAdminByTeamId).toHaveBeenCalledWith(
-        teamId,
-      );
+      expect(mockTeamAdminService.removeTeamAdmin).toHaveBeenCalledWith(adminId);
       expect(result).toEqual({
-        message: `Team admin with teamId ${teamId} successfully deleted`,
+        message: `Team admin with ID ${adminId} successfully deleted`,
       });
     });
-//11
+    //11
     it('should throw NOT_FOUND when service throws NotFoundException', async () => {
       const notFound = new HttpException('Not found', HttpStatus.NOT_FOUND);
-      mockTeamAdminService.removeTeamAdminByTeamId.mockRejectedValue(notFound);
+      mockTeamAdminService.removeTeamAdmin.mockRejectedValue(notFound);
 
-      await expect(controller.deleteTeamAdminByTeamId(teamId)).rejects.toThrow(
+      await expect(controller.deleteTeamAdmin(adminId)).rejects.toThrow(
         HttpException,
       );
 
       try {
-        await controller.deleteTeamAdminByTeamId(teamId);
+        await controller.deleteTeamAdmin(adminId);
       } catch (e) {
         const err = e as any;
         expect(err.getStatus()).toBe(HttpStatus.NOT_FOUND);
       }
     });
-//12
+    //12
     it('should throw INTERNAL_SERVER_ERROR for non-HttpException errors', async () => {
       const error = new Error('Database error');
-      mockTeamAdminService.removeTeamAdminByTeamId.mockRejectedValue(error);
+      mockTeamAdminService.removeTeamAdmin.mockRejectedValue(error);
 
-      await expect(controller.deleteTeamAdminByTeamId(teamId)).rejects.toThrow(
+      await expect(controller.deleteTeamAdmin(adminId)).rejects.toThrow(
         HttpException,
       );
 
       try {
-        await controller.deleteTeamAdminByTeamId(teamId);
+        await controller.deleteTeamAdmin(adminId);
       } catch (e) {
         const err = e as any;
         expect(err.getStatus()).toBe(HttpStatus.INTERNAL_SERVER_ERROR);

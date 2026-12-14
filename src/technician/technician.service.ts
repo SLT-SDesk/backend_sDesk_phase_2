@@ -5,8 +5,7 @@ import {
   NotFoundException,
   ConflictException,
   InternalServerErrorException,
-  Inject,
-  forwardRef,
+  HttpException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -16,7 +15,6 @@ import { notifyInactiveByAdmin, emitTechnicianStatusChange } from '../main';
 import { Session } from '../sessions/entities/session.entity';
 import { UserRoleService } from '../user-role/user-role.service';
 import { UserRoleEnum } from '../user-role/entities/user-role.entity';
-import { TeamAdminService } from '../teamadmin/teamadmin.service';
 
 @Injectable()
 export class TechnicianService {
@@ -24,27 +22,31 @@ export class TechnicianService {
     @InjectRepository(Technician)
     private readonly technicianRepo: Repository<Technician>,
     private readonly userRoleService: UserRoleService,
-    @Inject(forwardRef(() => TeamAdminService))
-    private readonly teamAdminService: TeamAdminService,
   ) { }
 
   // Create a technician
   async createTechnician(dto: CreateTechnicianDto): Promise<Technician> {
     try {
-      // Role conflict check: prevent same service number being both technician and admin
-      const existingAdmin = await this.teamAdminService.findTeamAdminByServiceNumber(dto.serviceNum);
-      if (existingAdmin) {
-        throw new ConflictException(
-          `Service number ${dto.serviceNum} is already assigned as a Team Admin. Remove them from the admin role first.`,
-        );
-      }
+      const normalizedServiceNum = dto.serviceNum.trim();
+      await this.userRoleService.ensureCanAssignRole(
+        normalizedServiceNum,
+        UserRoleEnum.TECHNICIAN,
+      );
 
-      const technician = this.technicianRepo.create(dto);
+      const technician = this.technicianRepo.create({
+        ...dto,
+        serviceNum: normalizedServiceNum,
+      });
       const savedTech = await this.technicianRepo.save(technician);
-      await this.userRoleService.assignRole(savedTech.serviceNum, UserRoleEnum.TECHNICIAN);
+      await this.userRoleService.assignRole(
+        savedTech.serviceNum,
+        UserRoleEnum.TECHNICIAN,
+      );
       return savedTech;
     } catch (error) {
-      if (error instanceof ConflictException) throw error;
+      if (error instanceof HttpException) {
+        throw error;
+      }
       if (error.code === '23505') {
         throw new ConflictException(
           'Technician with the same Service Number or Email already exists.',
@@ -90,28 +92,50 @@ export class TechnicianService {
     try {
       const technician = await this.findOneTechnician(serviceNum);
 
+      const previousServiceNum = technician.serviceNum;
+      const targetServiceNum = dto.serviceNum?.trim() || previousServiceNum;
       const wasActive = technician.active;
       const willBeActive = dto.active;
 
-      Object.assign(technician, dto);
+      if (targetServiceNum !== previousServiceNum || willBeActive) {
+        await this.userRoleService.ensureCanAssignRole(
+          targetServiceNum,
+          UserRoleEnum.TECHNICIAN,
+        );
+      }
+
+      Object.assign(technician, {
+        ...dto,
+        serviceNum: targetServiceNum,
+      });
       const savedTech = await this.technicianRepo.save(technician);
 
       // WebSocket notifications
-      emitTechnicianStatusChange(serviceNum, willBeActive);
+      emitTechnicianStatusChange(savedTech.serviceNum, willBeActive);
 
       // If changing from active → inactive
       if (wasActive && willBeActive === false) {
-        notifyInactiveByAdmin(serviceNum);
+        notifyInactiveByAdmin(savedTech.serviceNum);
+      }
+
+      if (targetServiceNum !== previousServiceNum) {
+        await this.userRoleService.syncRoleAfterProfileRemoval(
+          previousServiceNum,
+          UserRoleEnum.TECHNICIAN,
+        );
       }
 
       // Automatically force sync the role in case it is a legacy/unsynced technician
       if (willBeActive) {
-        await this.userRoleService.assignRole(serviceNum, UserRoleEnum.TECHNICIAN);
+        await this.userRoleService.assignRole(
+          savedTech.serviceNum,
+          UserRoleEnum.TECHNICIAN,
+        );
       }
 
       return savedTech;
     } catch (error) {
-      if (error instanceof NotFoundException) throw error;
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to update technician.');
     }
   }
@@ -134,11 +158,14 @@ export class TechnicianService {
         [serviceNum],
       );
 
-      // Now delete the technician
+      // Now delete the technician and sync user_roles
       await this.technicianRepo.delete({ serviceNum });
-      await this.userRoleService.assignRole(serviceNum, UserRoleEnum.USER);
+      await this.userRoleService.syncRoleAfterProfileRemoval(
+        serviceNum,
+        UserRoleEnum.TECHNICIAN,
+      );
     } catch (error) {
-      if (error instanceof NotFoundException) throw error;
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to delete technician.');
     }
   }

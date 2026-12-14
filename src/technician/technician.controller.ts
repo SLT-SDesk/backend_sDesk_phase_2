@@ -191,14 +191,6 @@ export class TechnicianController {
   ): Promise<{ message: string }> {
     try {
       await this.technicianService.deleteTechnician(serviceNum);
-
-      // Also clean up the user_roles table entry for consistency
-      try {
-        await this.userRoleService.removeRole(serviceNum);
-      } catch (e) {
-        console.warn('Failed to remove user role entry during technician deletion', e);
-      }
-
       return { message: 'Technician deleted successfully.' };
     } catch (error) {
       throw new HttpException(

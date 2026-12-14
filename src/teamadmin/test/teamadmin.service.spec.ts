@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
+  ConflictException,
   NotFoundException,
   InternalServerErrorException,
   Logger,
@@ -9,6 +10,8 @@ import {
 import { TeamAdminService } from '../teamadmin.service';
 import { TeamAdmin } from '../entities/teamadmin.entity';
 import { TeamAdminDto } from '../dto/teamadmin-dto';
+import { UserRoleService } from '../../user-role/user-role.service';
+import { UserRoleEnum } from '../../user-role/entities/user-role.entity';
 
 describe('TeamAdminService', () => {
   let service: TeamAdminService; // the service being tested
@@ -56,6 +59,12 @@ describe('TeamAdminService', () => {
     delete: jest.fn(),
   };
 
+  const mockUserRoleService = {
+    ensureCanAssignRole: jest.fn(),
+    assignRole: jest.fn(),
+    syncRoleAfterProfileRemoval: jest.fn(),
+  };
+
   beforeAll(() => {
     loggerSpy = jest
       .spyOn(Logger.prototype, 'error')
@@ -76,6 +85,10 @@ describe('TeamAdminService', () => {
           provide: getRepositoryToken(TeamAdmin),
           useValue: mockRepository,
         },
+        {
+          provide: UserRoleService,
+          useValue: mockUserRoleService,
+        },
       ],
     }).compile();
 
@@ -83,6 +96,9 @@ describe('TeamAdminService', () => {
     repository = module.get<Repository<TeamAdmin>>(
       getRepositoryToken(TeamAdmin),
     );
+    mockUserRoleService.ensureCanAssignRole.mockResolvedValue(undefined);
+    mockUserRoleService.assignRole.mockResolvedValue({});
+    mockUserRoleService.syncRoleAfterProfileRemoval.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -100,12 +116,31 @@ describe('TeamAdminService', () => {
       mockRepository.create.mockReturnValue(mockTeamAdmin);
       mockRepository.save.mockResolvedValue(mockTeamAdmin);
       const result = await service.createTeamAdmin(mockTeamAdminDto, 'team-123');
+      expect(mockUserRoleService.ensureCanAssignRole).toHaveBeenCalledWith(
+        mockTeamAdminDto.serviceNumber,
+        UserRoleEnum.ADMIN,
+      );
       expect(mockRepository.create).toHaveBeenCalledWith({
         ...mockTeamAdminDto,
         teamId: 'team-123',
       });
       expect(mockRepository.save).toHaveBeenCalledWith(mockTeamAdmin);
+      expect(mockUserRoleService.assignRole).toHaveBeenCalledWith(
+        mockTeamAdmin.serviceNumber,
+        UserRoleEnum.ADMIN,
+      );
       expect(result).toEqual(mockTeamAdmin);
+    });
+
+    it('should throw ConflictException when user already holds a conflicting role (e.g., Technician)', async () => {
+      mockUserRoleService.ensureCanAssignRole.mockRejectedValue(
+        new ConflictException('Already a Technician'),
+      );
+
+      await expect(
+        service.createTeamAdmin(mockTeamAdminDto, 'team-123'),
+      ).rejects.toThrow(ConflictException);
+      expect(mockRepository.save).not.toHaveBeenCalled();
     });
 
     //3
@@ -195,25 +230,40 @@ describe('TeamAdminService', () => {
     });
   });
 
-  describe('updateTeamAdminByTeamId', () => {
+  describe('updateTeamAdmin', () => {
     //10
-    it('should update team admin by team id successfully', async () => {
+    it('should update team admin by id successfully', async () => {
       const updatedData = { ...mockTeamAdminDto, userName: 'Updated Name' };
       const updatedAdmin = { ...mockTeamAdmin, userName: 'Updated Name' };
 
-      mockRepository.findOne.mockResolvedValue(mockTeamAdmin);
+      mockRepository.findOne.mockResolvedValue({ ...mockTeamAdmin });
       mockRepository.save.mockResolvedValue(updatedAdmin);
 
-      const result = await service.updateTeamAdminByTeamId(
-        'team-123',
+      const result = await service.updateTeamAdmin(
+        'test-uuid-123',
         updatedData,
       );
 
       expect(mockRepository.findOne).toHaveBeenCalledWith({
-        where: { teamId: 'team-123' },
+        where: { id: 'test-uuid-123' },
       });
       expect(mockRepository.save).toHaveBeenCalled();
       expect(result).toEqual(updatedAdmin);
+    });
+
+    it('should reject update with ConflictException if new serviceNumber belongs to a Technician', async () => {
+      mockRepository.findOne.mockResolvedValue({ ...mockTeamAdmin });
+      mockUserRoleService.ensureCanAssignRole.mockRejectedValue(
+        new ConflictException('Already a Technician'),
+      );
+
+      await expect(
+        service.updateTeamAdmin('test-uuid-123', {
+          ...mockTeamAdminDto,
+          serviceNumber: '010067',
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect(mockRepository.save).not.toHaveBeenCalled();
     });
 
     // 11
@@ -221,49 +271,48 @@ describe('TeamAdminService', () => {
       mockRepository.findOne.mockResolvedValue(null);
 
       await expect(
-        service.updateTeamAdminByTeamId('non-existent-team', mockTeamAdminDto),
+        service.updateTeamAdmin('non-existent-id', mockTeamAdminDto),
       ).rejects.toThrow(NotFoundException);
     });
 
     //12
-    it('should throw InternalServerErrorException when updateTeamAdminByTeamId save fails', async () => {
+    it('should throw InternalServerErrorException when updateTeamAdmin save fails', async () => {
       const originalError = new Error('Save failed');
-      mockRepository.findOne.mockResolvedValue(mockTeamAdmin);
+      mockRepository.findOne.mockResolvedValue({ ...mockTeamAdmin });
       mockRepository.save.mockRejectedValue(originalError);
 
       await expect(
-        service.updateTeamAdminByTeamId('team-123', mockTeamAdminDto),
+        service.updateTeamAdmin('test-uuid-123', mockTeamAdminDto),
       ).rejects.toThrow(InternalServerErrorException);
       await expect(
-        service.updateTeamAdminByTeamId('team-123', mockTeamAdminDto),
-      ).rejects.toThrow(
-        `Failed to update team admin with teamId team-123: ${originalError.message}`,
-      );
+        service.updateTeamAdmin('test-uuid-123', mockTeamAdminDto),
+      ).rejects.toThrow(`Failed to update team admin: ${originalError.message}`);
     });
   });
 
-  describe('removeTeamAdminByTeamId', () => {
+  describe('removeTeamAdmin', () => {
     //13
-    it('should remove team admin by team id successfully', async () => {
+    it('should remove team admin by id and sync user_roles', async () => {
       mockRepository.findOne.mockResolvedValue(mockTeamAdmin);
       mockRepository.delete.mockResolvedValue({ affected: 1 });
 
-      await service.removeTeamAdminByTeamId('team-123');
+      await service.removeTeamAdmin('test-uuid-123');
 
       expect(mockRepository.findOne).toHaveBeenCalledWith({
-        where: { teamId: 'team-123' },
+        where: { id: 'test-uuid-123' },
       });
-      expect(mockRepository.delete).toHaveBeenCalledWith({
-        teamId: 'team-123',
-      });
+      expect(mockRepository.delete).toHaveBeenCalledWith('test-uuid-123');
+      expect(
+        mockUserRoleService.syncRoleAfterProfileRemoval,
+      ).toHaveBeenCalledWith(mockTeamAdmin.serviceNumber, UserRoleEnum.ADMIN);
     });
 
-  //14
+    //14
     it('should throw NotFoundException when team admin not found', async () => {
       mockRepository.findOne.mockResolvedValue(null);
 
       await expect(
-        service.removeTeamAdminByTeamId('non-existent-team'),
+        service.removeTeamAdmin('non-existent-id'),
       ).rejects.toThrow(NotFoundException);
     });
 
@@ -272,24 +321,24 @@ describe('TeamAdminService', () => {
       mockRepository.findOne.mockResolvedValue(mockTeamAdmin);
       mockRepository.delete.mockResolvedValue({ affected: 0 });
 
-      await expect(service.removeTeamAdminByTeamId('team-123')).rejects.toThrow(
+      await expect(service.removeTeamAdmin('test-uuid-123')).rejects.toThrow(
         InternalServerErrorException,
       );
-      await expect(service.removeTeamAdminByTeamId('team-123')).rejects.toThrow(
-        `Failed to delete team admin with teamId team-123`,
+      await expect(service.removeTeamAdmin('test-uuid-123')).rejects.toThrow(
+        'Failed to delete team admin with ID test-uuid-123',
       );
     });
 
     //16
-    it('should throw InternalServerErrorException for general database errors during removeTeamAdminByTeamId', async () => {
+    it('should throw InternalServerErrorException for general database errors during removeTeamAdmin', async () => {
       const originalError = new Error('Database connection lost');
       mockRepository.findOne.mockResolvedValue(mockTeamAdmin);
       mockRepository.delete.mockRejectedValue(originalError);
 
-      await expect(service.removeTeamAdminByTeamId('team-123')).rejects.toThrow(
+      await expect(service.removeTeamAdmin('test-uuid-123')).rejects.toThrow(
         InternalServerErrorException,
       );
-      await expect(service.removeTeamAdminByTeamId('team-123')).rejects.toThrow(
+      await expect(service.removeTeamAdmin('test-uuid-123')).rejects.toThrow(
         `Failed to delete team admin: ${originalError.message}`,
       );
     });

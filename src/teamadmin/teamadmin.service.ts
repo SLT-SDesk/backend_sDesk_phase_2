@@ -2,16 +2,15 @@ import {
   Injectable,
   NotFoundException,
   InternalServerErrorException,
-  ConflictException,
+  HttpException,
   Logger,
-  Inject,
-  forwardRef,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { TeamAdmin } from './entities/teamadmin.entity';
 import { TeamAdminDto } from './dto/teamadmin-dto';
-import { TechnicianService } from '../technician/technician.service';
+import { UserRoleService } from '../user-role/user-role.service';
+import { UserRoleEnum } from '../user-role/entities/user-role.entity';
 
 @Injectable()
 export class TeamAdminService {
@@ -20,37 +19,36 @@ export class TeamAdminService {
   constructor(
     @InjectRepository(TeamAdmin)
     private teamAdminRepository: Repository<TeamAdmin>,
-    @Inject(forwardRef(() => TechnicianService))
-    private readonly technicianService: TechnicianService,
-  ) { }
+    private readonly userRoleService: UserRoleService,
+  ) {}
 
   async createTeamAdmin(
     teamAdminDto: TeamAdminDto,
     teamId: string,
   ): Promise<TeamAdmin> {
     try {
-      // Role conflict check: prevent same service number being both admin and technician
-      let existingTechnician: import('../technician/entities/technician.entity').Technician | null = null;
-      try {
-        existingTechnician = await this.technicianService.findOneTechnician(teamAdminDto.serviceNumber);
-      } catch {
-        // NotFoundException means the service number is NOT a technician — that is fine
-        existingTechnician = null;
-      }
-      if (existingTechnician) {
-        throw new ConflictException(
-          `Service number ${teamAdminDto.serviceNumber} is already assigned as a Technician. Remove them from the technician role first.`,
-        );
-      }
+      const normalizedServiceNumber = teamAdminDto.serviceNumber.trim();
+      await this.userRoleService.ensureCanAssignRole(
+        normalizedServiceNumber,
+        UserRoleEnum.ADMIN,
+      );
 
       // Ensure the teamId from the URL param is used
       const teamAdmin = this.teamAdminRepository.create({
         ...teamAdminDto,
+        serviceNumber: normalizedServiceNumber,
         teamId,
       });
-      return await this.teamAdminRepository.save(teamAdmin);
+      const savedAdmin = await this.teamAdminRepository.save(teamAdmin);
+      await this.userRoleService.assignRole(
+        savedAdmin.serviceNumber,
+        UserRoleEnum.ADMIN,
+      );
+      return savedAdmin;
     } catch (error) {
-      if (error instanceof ConflictException) throw error;
+      if (error instanceof HttpException) {
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
       throw new InternalServerErrorException(
         `Failed to create team admin: ${message}`,
@@ -68,6 +66,17 @@ export class TeamAdminService {
         throw new NotFoundException(`Team admin with ID ${id} not found`);
       }
 
+      const previousServiceNumber = teamAdmin.serviceNumber;
+      const targetServiceNumber =
+        teamAdminDto.serviceNumber?.trim() || previousServiceNumber;
+
+      if (targetServiceNumber !== previousServiceNumber) {
+        await this.userRoleService.ensureCanAssignRole(
+          targetServiceNumber,
+          UserRoleEnum.ADMIN,
+        );
+      }
+
       // Check if team is being changed
       if (teamAdminDto.teamId !== teamAdmin.teamId) {
         const existingAdmin = await this.findTeamAdminByTeamId(teamAdminDto.teamId);
@@ -78,13 +87,29 @@ export class TeamAdminService {
         }
       }
 
-      Object.assign(teamAdmin, teamAdminDto);
-      return await this.teamAdminRepository.save(teamAdmin);
+      Object.assign(teamAdmin, {
+        ...teamAdminDto,
+        serviceNumber: targetServiceNumber,
+      });
+      const savedAdmin = await this.teamAdminRepository.save(teamAdmin);
+
+      if (targetServiceNumber !== previousServiceNumber) {
+        await this.userRoleService.syncRoleAfterProfileRemoval(
+          previousServiceNumber,
+          UserRoleEnum.ADMIN,
+        );
+        await this.userRoleService.assignRole(
+          savedAdmin.serviceNumber,
+          UserRoleEnum.ADMIN,
+        );
+      }
+
+      return savedAdmin;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof NotFoundException || error instanceof InternalServerErrorException) {
+      if (error instanceof HttpException) {
         throw error;
       }
+      const message = error instanceof Error ? error.message : String(error);
       throw new InternalServerErrorException(
         `Failed to update team admin: ${message}`,
       );
@@ -103,11 +128,15 @@ export class TeamAdminService {
           `Failed to delete team admin with ID ${id}`,
         );
       }
+      await this.userRoleService.syncRoleAfterProfileRemoval(
+        teamAdmin.serviceNumber,
+        UserRoleEnum.ADMIN,
+      );
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof NotFoundException) {
+      if (error instanceof HttpException) {
         throw error;
       }
+      const message = error instanceof Error ? error.message : String(error);
       throw new InternalServerErrorException(
         `Failed to delete team admin: ${message}`,
       );

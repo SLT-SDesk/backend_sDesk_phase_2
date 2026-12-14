@@ -10,6 +10,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Session } from '../../sessions/entities/session.entity';
+import { UserRoleService } from '../../user-role/user-role.service';
+import { UserRoleEnum } from '../../user-role/entities/user-role.entity';
 
 // Mock the main module exports
 jest.mock('../../main', () => ({
@@ -84,6 +86,14 @@ describe('TechnicianService', () => {
     createQueryBuilder: jest.fn(() => mockQueryBuilder),
   };
 
+  const mockUserRoleService = {
+    ensureCanAssignRole: jest.fn(),
+    assignRole: jest.fn(),
+    syncRoleAfterProfileRemoval: jest.fn(),
+    getRoleByServiceNum: jest.fn(),
+    removeRole: jest.fn(),
+  };
+
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -91,6 +101,10 @@ describe('TechnicianService', () => {
         {
           provide: getRepositoryToken(Technician),
           useValue: mockRepo,
+        },
+        {
+          provide: UserRoleService,
+          useValue: mockUserRoleService,
         },
       ],
     }).compile();
@@ -106,6 +120,9 @@ describe('TechnicianService', () => {
     mockRepo.findOne.mockResolvedValue({ ...mockTechnician });
     mockRepo.delete.mockResolvedValue({ affected: 1, raw: {} });
     mockRepo.update.mockResolvedValue({ affected: 1, raw: {}, generatedMaps: [] });
+    mockUserRoleService.ensureCanAssignRole.mockResolvedValue(undefined);
+    mockUserRoleService.assignRole.mockResolvedValue({});
+    mockUserRoleService.syncRoleAfterProfileRemoval.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -119,9 +136,28 @@ describe('TechnicianService', () => {
   describe('createTechnician', () => {
     it('should create a technician', async () => {
       const result = await service.createTechnician(mockCreateDto);
+      expect(mockUserRoleService.ensureCanAssignRole).toHaveBeenCalledWith(
+        'SN123',
+        UserRoleEnum.TECHNICIAN,
+      );
       expect(repo.create).toHaveBeenCalledWith(mockCreateDto);
       expect(repo.save).toHaveBeenCalled();
+      expect(mockUserRoleService.assignRole).toHaveBeenCalledWith(
+        'SN123',
+        UserRoleEnum.TECHNICIAN,
+      );
       expect(result).toEqual(mockTechnician);
+    });
+
+    it('should throw ConflictException if user already holds a conflicting role (e.g., Team Admin)', async () => {
+      mockUserRoleService.ensureCanAssignRole.mockRejectedValue(
+        new ConflictException('Already a Team Admin'),
+      );
+
+      await expect(service.createTechnician(mockCreateDto)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(repo.save).not.toHaveBeenCalled();
     });
 
     it('should throw ConflictException on duplicate entry', async () => {
@@ -167,6 +203,18 @@ describe('TechnicianService', () => {
       expect(repo.findOne).toHaveBeenCalledWith({
         where: { serviceNum: 'SN123' },
       });
+    });
+
+    it('should throw ConflictException on update if new serviceNum conflicts with another role', async () => {
+      mockRepo.findOne.mockResolvedValue({ ...mockTechnician });
+      mockUserRoleService.ensureCanAssignRole.mockRejectedValue(
+        new ConflictException('Already a Team Admin'),
+      );
+
+      await expect(
+        service.updateTechnician('SN123', { ...mockCreateDto, serviceNum: '010067' }),
+      ).rejects.toThrow(ConflictException);
+      expect(repo.save).not.toHaveBeenCalled();
     });
 
     it('should throw NotFoundException if not found', async () => {
@@ -230,6 +278,18 @@ describe('TechnicianService', () => {
       expect(emitTechnicianStatusChange).toHaveBeenCalledWith('SN123', true);
     });
 
+    it('should throw ConflictException on update if new serviceNum conflicts with another role', async () => {
+      mockRepo.findOne.mockResolvedValue({ ...mockTechnician });
+      mockUserRoleService.ensureCanAssignRole.mockRejectedValue(
+        new ConflictException('Already a Team Admin'),
+      );
+
+      await expect(
+        service.updateTechnician('SN123', { ...mockCreateDto, serviceNum: '010067' }),
+      ).rejects.toThrow(ConflictException);
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+
     it('should throw NotFoundException if not found', async () => {
       mockRepo.findOne.mockResolvedValue(null);
       await expect(
@@ -264,12 +324,16 @@ describe('TechnicianService', () => {
         ['SN123'],
       );
       expect(repo.delete).toHaveBeenCalledWith({ serviceNum: 'SN123' });
+      expect(mockUserRoleService.syncRoleAfterProfileRemoval).toHaveBeenCalledWith(
+        'SN123',
+        UserRoleEnum.TECHNICIAN,
+      );
       expect(result).toBeUndefined();
     });
 
     it('should throw NotFoundException if technician does not exist', async () => {
       // Mock findOne to return null (technician not found)
-      mockRepo.findOne.mockResolvedValueOnce(null);
+      mockRepo.findOne.mockResolvedValue(null);
 
       await expect(service.deleteTechnician('SN404')).rejects.toThrow(
         NotFoundException,
@@ -284,11 +348,11 @@ describe('TechnicianService', () => {
 
     it('should throw InternalServerErrorException on error', async () => {
       // Mock findOne to return the technician
-      mockRepo.findOne.mockResolvedValueOnce({ ...mockTechnician });
+      mockRepo.findOne.mockResolvedValue({ ...mockTechnician });
       // Mock query to succeed
-      mockRepo.query.mockResolvedValueOnce(undefined);
+      mockRepo.query.mockResolvedValue(undefined);
       // Mock delete to fail
-      mockRepo.delete.mockRejectedValueOnce(new Error('Delete failed'));
+      mockRepo.delete.mockRejectedValue(new Error('Delete failed'));
 
       await expect(service.deleteTechnician('SN123')).rejects.toThrow(
         InternalServerErrorException,
